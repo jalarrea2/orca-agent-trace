@@ -1,24 +1,27 @@
 // Number and name formatting for the view. Pure.
+import { copy, locale } from './i18n.js';
 
 // 412 → "<1s", 7100 → "7.1s", 41000 → "41s", 65000 → "1m 05s", 8040000 → "2h 14m".
 // `axis` drops the padding and zero parts, for tick labels: 60000 → "1m", 5400000 → "1h 30m".
+// The units follow the view language: 7100 → "7.1秒", 65000 → "1分 05秒", 8040000 → "2小时 14分".
 export function fmtDuration(ms, axis = false) {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return axis ? `${Math.round(ms)}ms` : '<1s';
+  const c = copy();
+  if (ms < 1000) return axis ? `${Math.round(ms)}${c.durMs}` : c.durLessThan1;
   const seconds = ms / 1000;
-  if (seconds < 10 && !axis) return `${seconds.toFixed(1)}s`;
-  if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds < 10 && !axis) return `${seconds.toFixed(1)}${c.durS}`;
+  if (seconds < 60) return `${Math.round(seconds)}${c.durS}`;
   const totalMinutes = Math.floor(seconds / 60);
   const restSeconds = Math.floor(seconds % 60);
   if (totalMinutes < 60) {
-    if (axis) return restSeconds ? `${totalMinutes}m ${restSeconds}s` : `${totalMinutes}m`;
-    return `${totalMinutes}m ${String(restSeconds).padStart(2, '0')}s`;
+    if (axis) return restSeconds ? `${totalMinutes}${c.durM} ${restSeconds}${c.durS}` : `${totalMinutes}${c.durM}`;
+    return `${totalMinutes}${c.durM} ${String(restSeconds).padStart(2, '0')}${c.durS}`;
   }
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (hours < 48) return axis && !minutes ? `${hours}h` : `${hours}h ${String(minutes).padStart(axis ? 1 : 2, '0')}m`;
+  if (hours < 48) return axis && !minutes ? `${hours}${c.durH}` : `${hours}${c.durH} ${String(minutes).padStart(axis ? 1 : 2, '0')}${c.durM}`;
   const days = Math.floor(hours / 24);
-  return `${days}d ${hours % 24}h`;
+  return `${days}${c.durD} ${hours % 24}${c.durH}`;
 }
 
 // 583300 → "583.3K", 1240000 → "1.24M".
@@ -42,6 +45,15 @@ export function fmtClock(ts) {
   const date = new Date(ts);
   const two = (value) => String(value).padStart(2, '0');
   return `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+}
+
+// '2026-11-12' → '2026年11月12日' in Chinese; kept as written in English.
+export function fmtDate(value) {
+  const text = String(value ?? '');
+  if (locale() !== 'zh') return text;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return text;
+  return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
 // 'claude-opus-5-5-20261001' → 'Opus 5.5'; 'gpt-6-sol' → 'GPT-6 Sol'; anything else stays as it is.

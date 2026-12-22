@@ -6,7 +6,8 @@
 // "now" locally, so running durations count up and running bars grow. A region is redrawn only
 // when its HTML changes, and animations are started with a negative delay equal to the page clock
 // (--sync), so a redraw continues an animation instead of restarting it.
-import { fmtClock, fmtCost, fmtDuration, fmtTokens, niceStep, prettyModel } from './format.js';
+import { fmtClock, fmtCost, fmtDate, fmtDuration, fmtTokens, niceStep, prettyModel } from './format.js';
+import { copy, locale } from './i18n.js';
 import { buildSequence, GUTTER_W, LANE_W, sequenceHtml } from './sequence.js';
 
 const POLL_MS = 3000;
@@ -27,8 +28,9 @@ const ZOOMS = [1, 2, 4, 8, 16];
 const STATS_MS = 60_000;
 const FLEET = 'all';
 const FOCUSED = 'focused';
-const STATE_LABEL = {
-  running: 'Running', 'needs-you': 'Needs you', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown',
+const STATE_KEY = {
+  running: 'stateRunning', 'needs-you': 'stateNeedsYou', waiting: 'stateWaiting', done: 'stateDone',
+  failed: 'stateFailed', stopped: 'stateStopped', unknown: 'stateUnknown',
 };
 const BUSY = new Set(['running', 'needs-you']);
 const ICON = {
@@ -156,8 +158,9 @@ function render(force = false, tick = false) {
   document.body.classList.toggle('tiny', width < TINY_PX);
   const data = state.data;
   renderBar(data);
-  const notices = [...(data?.snapshot.notices ?? []).map((text) => `<div class="notice">${esc(text)}</div>`)];
-  if (state.error) notices.unshift(`<div class="notice error">Could not load the trace (${esc(state.error)}).</div>`);
+  const c = copy();
+  const notices = [...(data?.snapshot.notices ?? []).map((text) => `<div class="notice">${esc(c.noticeText(text))}</div>`)];
+  if (state.error) notices.unshift(`<div class="notice error">${esc(c.loadError(state.error))}</div>`);
   setHtml($('notices'), notices.join(''), true);
   if (!data) return;
   const snapshot = data.snapshot;
@@ -192,9 +195,10 @@ function fillLive(now) {
 }
 
 function renderBar(data) {
+  const c = copy();
   const projects = data?.projects ?? [];
   const projectPick = $('project');
-  const projectHtml = `<option value="">All projects</option>${projects.map((item) => `<option value="${esc(item.name)}">${esc(item.name)} (${num(item.count)})</option>`).join('')}`;
+  const projectHtml = `<option value="">${esc(c.allProjects)}</option>${projects.map((item) => `<option value="${esc(item.name)}">${esc(c.projectName(item.name))} (${num(item.count)})</option>`).join('')}`;
   if (projectPick.dataset.html !== projectHtml) {
     projectPick.innerHTML = projectHtml;
     projectPick.dataset.html = projectHtml;
@@ -204,8 +208,8 @@ function renderBar(data) {
   projectPick.hidden = projects.length < 2;
   const select = $('ws');
   const rows = data?.workspaces ?? [];
-  const options = rows.map((row) => `<option value="${esc(row.id)}">${esc(row.name)}${row.focused ? ' (focused)' : ''}</option>`);
-  const html = `<option value="${FLEET}">${state.project ? `All active in ${esc(state.project)}` : 'All active workspaces'}</option><option value="${FOCUSED}">Focused workspace</option>${options.join('')}`;
+  const options = rows.map((row) => `<option value="${esc(row.id)}">${esc(row.name)}${row.focused ? esc(c.focusedSuffix) : ''}</option>`);
+  const html = `<option value="${FLEET}">${state.project ? esc(c.allActiveIn(c.projectName(state.project))) : esc(c.allActiveWorkspaces)}</option><option value="${FOCUSED}">${esc(c.focusedWorkspace)}</option>${options.join('')}`;
   if (select.dataset.html !== html) {
     select.innerHTML = html;
     select.dataset.html = html;
@@ -213,7 +217,7 @@ function renderBar(data) {
   select.value = state.workspaceId;
   const range = $('range');
   const ranges = (data?.ranges ?? [1, 6, 24, 168]).map(num);
-  const rangeHtml = ranges.map((hours) => `<option value="${hours}">${hours < 24 ? `Last ${hours} h` : hours === 24 ? 'Last 24 h' : `Last ${hours / 24} days`}</option>`).join('');
+  const rangeHtml = ranges.map((hours) => `<option value="${hours}">${hours < 24 ? esc(c.rangeHours(hours)) : hours === 24 ? esc(c.range24h) : esc(c.rangeDays(hours / 24))}</option>`).join('');
   if (range.dataset.html !== rangeHtml) {
     range.innerHTML = rangeHtml;
     range.dataset.html = rangeHtml;
@@ -223,8 +227,8 @@ function renderBar(data) {
   const workspace = snapshot?.workspace;
   renderViewControls(snapshot);
   $('branch').textContent = snapshot?.scope === 'fleet'
-    ? `${num(snapshot.totals.workspaces)} active · ${num(snapshot.totals.running)} running`
-    : workspace ? [state.workspaceId === FOCUSED ? workspace.name : '', workspace.branch].filter(Boolean).join(' · ') : '';
+    ? c.activeSummary(num(snapshot.totals.workspaces), num(snapshot.totals.running))
+    : workspace ? [state.workspaceId === FOCUSED ? workspace.name : '', c.branchLabel(workspace.branch)].filter(Boolean).join(' · ') : '';
   $('live').hidden = !snapshot?.live;
 }
 
@@ -243,7 +247,8 @@ function renderViewControls(snapshot) {
   const pick = $('seq-ws');
   const tops = (snapshot?.nodes ?? []).filter((node) => node.kind === 'workspace');
   const fleet = snapshot?.scope === 'fleet';
-  const html = `<option value="all">All workspaces</option>${tops.map((node) => `<option value="${esc(node.id)}">${esc(node.name)}</option>`).join('')}`;
+  const c = copy();
+  const html = `<option value="all">${esc(c.allWorkspaces)}</option>${tops.map((node) => `<option value="${esc(node.id)}">${esc(c.nodeName(node.name))}</option>`).join('')}`;
   if (pick.dataset.html !== html) {
     pick.innerHTML = html;
     pick.dataset.html = html;
@@ -255,7 +260,7 @@ function renderViewControls(snapshot) {
   $('seq-tools').checked = seqToolsOn(snapshot);
   const focused = sequence && state.selected ? snapshot?.nodes.find((node) => node.id === state.selected && (node.kind === 'agent' || node.kind === 'subagent')) : null;
   $('seq-focus').hidden = !focused;
-  if (focused) $('seq-focus').textContent = `✕ ${focused.name}`;
+  if (focused) $('seq-focus').textContent = `✕ ${c.nodeName(focused.name)}`;
 }
 
 function laneGlyph(lane) {
@@ -290,7 +295,9 @@ function glyph(node) {
 }
 
 function pill(nodeState) {
-  return `<span class="pill s-${tok(nodeState)}">${own(ICON, nodeState) ?? ''}${esc(own(STATE_LABEL, nodeState) ?? nodeState)}</span>`;
+  const c = copy();
+  const key = own(STATE_KEY, nodeState);
+  return `<span class="pill s-${tok(nodeState)}">${own(ICON, nodeState) ?? ''}${esc(key ? c[key] : nodeState)}</span>`;
 }
 
 // A duration that counts up for a running node (filled by fillLive), or a fixed one.
@@ -304,26 +311,35 @@ function durationHtml(node, prefix = '') {
 // run where their parent does, so only the tooltip names it there.
 function hostChip(node) {
   if (!node.host || node.kind === 'fleet' || node.kind === 'subagent') return '';
+  const c = copy();
   const remote = node.host.local !== true;
-  return `<span class="host${remote ? ' remote' : ''}" title="Runs on ${esc(node.host.name)}${remote ? ' (remote Orca host)' : ''}"><span aria-hidden="true">${remote ? '☁' : '⌂'}</span>${esc(node.host.name)}</span>`;
+  const name = c.hostName(node.host.name);
+  return `<span class="host${remote ? ' remote' : ''}" title="${esc(c.runsOn(name, remote))}"><span aria-hidden="true">${remote ? '☁' : '⌂'}</span>${esc(name)}</span>`;
 }
 
 function cardHtml(node, snapshot) {
-  const cost = node.total.cost === null ? '' : `<span class="cost" title="Estimated cost${node.total.costPartial ? ', incomplete: some models have no price' : ''}">${fmtCost(node.total.cost)}${node.total.costPartial ? '+' : ''}</span>`;
-  const tokens = node.total.tokens ? `${fmtTokens(node.total.tokens)} tok` : '';
+  const c = copy();
+  const cost = node.total.cost === null ? '' : `<span class="cost" title="${esc(c.costTitle(node.total.costPartial))}">${fmtCost(node.total.cost)}${node.total.costPartial ? '+' : ''}</span>`;
+  const tokens = node.total.tokens ? `${fmtTokens(node.total.tokens)} ${c.tokensShort}` : '';
   const group = node.kind === 'fleet' || node.kind === 'workspace';
-  const left = group ? `${num(node.agentCount)} ${node.agentCount === 1 ? 'agent' : 'agents'}` : node.model ? prettyModel(node.model) : node.source === 'events' ? 'Events only' : '';
+  const left = group ? c.agentCount(num(node.agentCount)) : node.model ? prettyModel(node.model) : node.source === 'events' ? c.eventsOnly : '';
+  const rawTask = node.kind === 'workspace'
+    ? c.branchLabel(node.task || '')
+    : node.task || (!group && node.kind !== 'subagent' && node.source === 'events' ? c.noTranscript : '');
   const task = node.kind === 'fleet'
-    ? `${num(snapshot.totals.workspaces)} ${snapshot.totals.workspaces === 1 ? 'workspace' : 'workspaces'} · ${num(snapshot.totals.running)} running`
-    : node.task || (!group && node.kind !== 'subagent' && node.source === 'events' ? 'No transcript for this agent' : '');
+    ? c.fleetSummary(num(snapshot.totals.workspaces), num(snapshot.totals.running))
+    : c.nodeTask(rawTask);
+  const name = c.nodeName(node.name);
+  const groupLabel = c.nodeGroup(node.group);
+  const hostName = node.host ? c.hostName(node.host.name) : '';
   const classes = ['card', `st-${tok(node.state)}`];
   if (state.selected === node.id) classes.push('selected');
   if (state.fresh.has(node.id)) classes.push('enter');
   if (state.turned.has(node.id)) classes.push('turned');
   return `<div class="card-wrap">
-    <div class="tags"><span class="tag">${esc(node.group)}</span>${hostChip(node)}</div>
-    <button class="${classes.join(' ')}" data-id="${esc(node.id)}" title="${esc(node.name)}${node.task ? ` — ${esc(node.task)}` : ''}${node.host ? `\nRuns on ${esc(node.host.name)}` : ''}${tokens ? `\n${tokens}` : ''}">
-      <div class="row1">${glyph(node)}<span class="name">${esc(node.name)}</span>${pill(node.state)}</div>
+    <div class="tags"><span class="tag">${esc(groupLabel)}</span>${hostChip(node)}</div>
+    <button class="${classes.join(' ')}" data-id="${esc(node.id)}" title="${esc(name)}${task ? ` — ${esc(task)}` : ''}${node.host ? esc(c.cardTitleHost(hostName)) : ''}${tokens ? `\n${esc(tokens)}` : ''}">
+      <div class="row1">${glyph(node)}<span class="name">${esc(name)}</span>${pill(node.state)}</div>
       <div class="task">${esc(task)}</div>
       ${group && progressOf(snapshot).get(node.id) ? progressBar(progressOf(snapshot).get(node.id)) : ''}
       <div class="meta"><span class="model">${esc(left)}</span>${cost}<span class="time">${durationHtml(node, cost ? '· ' : '')}</span></div>
@@ -351,12 +367,11 @@ function graphHtml(snapshot) {
     if (!kids.length) return '';
     return `<div class="kids">${kids.map((kid) => `<div class="kid${edge(kid)}">${cardHtml(kid, snapshot)}${subtree(kid)}</div>`).join('')}</div>`;
   };
+  const c = copy();
   const top = kidsOf.get(root.id) ?? [];
   if (!top.length) {
-    const empty = snapshot.scope === 'fleet'
-      ? 'No active workspaces. A workspace shows here while an agent in it is running or waiting on you, and for 15 minutes after its last activity.'
-      : 'No agent activity in this workspace for the selected range.';
-    return `<div class="tree"><div class="root-row">${cardHtml(root, snapshot)}</div></div><div class="empty">${empty}</div>`;
+    const empty = snapshot.scope === 'fleet' ? c.emptyFleet : c.emptyWorkspace;
+    return `<div class="tree"><div class="root-row">${cardHtml(root, snapshot)}</div></div><div class="empty">${esc(empty)}</div>`;
   }
   return `<div class="tree">
     <div class="root-row has-kids${edge(root)}">${cardHtml(root, snapshot)}</div>
@@ -367,7 +382,8 @@ function graphHtml(snapshot) {
 // ---- Progress ----------------------------------------------------------------------------
 
 const PROGRESS_PARTS = [
-  ['done', 'done'], ['failed', 'failed'], ['stopped', 'stopped'], ['running', 'running'], ['needs-you', 'needs you'], ['waiting', 'waiting'], ['unknown', 'unknown'],
+  ['done', 'progDone'], ['failed', 'progFailed'], ['stopped', 'progStopped'], ['running', 'progRunning'],
+  ['needs-you', 'progNeedsYou'], ['waiting', 'progWaiting'], ['unknown', 'progUnknown'],
 ];
 const progressCache = new WeakMap();
 
@@ -387,7 +403,7 @@ function progressOf(snapshot) {
   for (const node of snapshot.nodes) {
     if (node.kind === 'workspace') workspace = node.id;
     if (node.kind !== 'agent' && node.kind !== 'subagent') continue;
-    const nodeState = STATE_LABEL[node.state] ? node.state : 'unknown';
+    const nodeState = STATE_KEY[node.state] ? node.state : 'unknown';
     if (workspace) bump(workspace, nodeState);
     if (root && root.id !== workspace) bump(root.id, nodeState);
   }
@@ -397,37 +413,41 @@ function progressOf(snapshot) {
 
 // A stacked bar: settled work (done, failed, stopped) first, then what is still moving.
 function progressBar(counts, size = '') {
+  const c = copy();
   if (!counts?.total) return '';
   const settled = (counts.done ?? 0) + (counts.failed ?? 0) + (counts.stopped ?? 0);
   const pct = Math.round((settled / counts.total) * 100);
   const segments = PROGRESS_PARTS.filter(([key]) => counts[key]).map(([key]) => `<i class="p-${key}" style="flex-grow:${counts[key]}"></i>`).join('');
-  const tip = `${pct}% settled · ${PROGRESS_PARTS.filter(([key]) => counts[key]).map(([key, label]) => `${counts[key]} ${label}`).join(' · ')}`;
+  const parts = PROGRESS_PARTS.filter(([key]) => counts[key]).map(([key, label]) => `${counts[key]} ${c[label]}`).join(' · ');
+  const tip = c.progressTip(pct, parts);
   return `<span class="progress ${size}" role="progressbar" aria-valuemin="0" aria-valuemax="${counts.total}" aria-valuenow="${settled}" title="${esc(tip)}">${segments}</span>`;
 }
 
 // ---- Totals ------------------------------------------------------------------------------
 
 function totalsHtml(snapshot, now) {
+  const c = copy();
   const totals = snapshot.totals;
   const cost = totals.cost === null ? '—' : `${fmtCost(totals.cost)}${totals.costPartial ? '+' : ''}`;
   const elapsed = snapshot.range.start === null ? 0 : (snapshot.live ? now : snapshot.range.end) - snapshot.range.start;
   const overall = progressOf(snapshot).get(snapshot.nodes[0]?.id);
-  return `<span class="totals-progress" title="Agents finished / agents in range">${overall ? progressBar(overall, 'wide') : ''}<b>${num(totals.settled)}/${num(totals.agents)}</b> <span class="opt">agents</span></span>
-    <span title="From the first activity in range to now, or to the last activity when nothing is running"><b>${fmtDuration(Math.max(0, elapsed))}</b></span>
-    <span title="Tokens: input, output and cache"><b>${fmtTokens(totals.tokens)}</b> <span class="opt">tok</span></span>
-    <span title="Estimated cost from a local price table${totals.costPartial ? '. Incomplete: some models have no price' : ''}"><b>${cost}</b></span>`;
+  return `<span class="totals-progress" title="${esc(c.totalsProgressTitle)}">${overall ? progressBar(overall, 'wide') : ''}<b>${num(totals.settled)}/${num(totals.agents)}</b> <span class="opt">${esc(c.agentsUnit)}</span></span>
+    <span title="${esc(c.totalsElapsedTitle)}"><b>${fmtDuration(Math.max(0, elapsed))}</b></span>
+    <span title="${esc(c.totalsTokensTitle)}"><b>${fmtTokens(totals.tokens)}</b> <span class="opt">${esc(c.tokensUnit)}</span></span>
+    <span title="${esc(c.totalsCostTitle(totals.costPartial))}"><b>${cost}</b></span>`;
 }
 
 // ---- Trace -------------------------------------------------------------------------------
 
 function traceHtml(snapshot, now) {
+  const c = copy();
   const start = snapshot.range.start;
-  if (start === null) return '<div class="empty">Nothing to trace yet.</div>';
+  if (start === null) return `<div class="empty">${esc(c.emptyTrace)}</div>`;
   const end = snapshot.live ? Math.max(now, start) : snapshot.range.end;
   const span = Math.max(1000, end - start);
   const step = niceStep(span / (6 * state.zoom));
   const ticks = [];
-  for (let at = 0; at < span; at += step) ticks.push(`<span class="tick" style="left:${(at / span) * 100}%">${at === 0 ? '0s' : fmtDuration(at, true)}</span>`);
+  for (let at = 0; at < span; at += step) ticks.push(`<span class="tick" style="left:${(at / span) * 100}%">${at === 0 ? esc(c.tickZero) : fmtDuration(at, true)}</span>`);
   const byNode = new Map();
   for (const item of snapshot.spans) {
     if (!byNode.has(item.nodeId)) byNode.set(item.nodeId, []);
@@ -448,23 +468,23 @@ function traceHtml(snapshot, now) {
       for (const item of byNode.get(node.id) ?? []) {
         const to = item.open ? end : item.end;
         const cls = item.kind === 'state' ? `state-${tok(item.name)}` : `${tok(item.kind)}${item.error ? ' error' : ''}${item.point ? ' point' : ''}`;
-        const what = item.kind === 'llm' ? prettyModel(item.name) : item.kind === 'state' ? (item.name === 'blocked' ? 'Needs you' : item.name === 'waiting' ? 'Waiting' : 'Working') : item.name;
-        const tip = `${what}${item.label ? ` · ${item.label}` : ''}${item.point ? '' : ` · ${fmtDuration(to - item.start)}`}${item.error ? ' · failed' : ''}${item.open ? ' · running' : ''}`;
+        const what = item.kind === 'llm' ? prettyModel(item.name) : item.kind === 'state' ? (item.name === 'blocked' ? c.stateBlocked : item.name === 'waiting' ? c.stateWaiting : c.stateWorking) : item.name;
+        const tip = `${what}${item.label ? ` · ${item.label}` : ''}${item.point ? '' : ` · ${fmtDuration(to - item.start)}`}${item.error ? ` · ${c.tipFailed}` : ''}${item.open ? ` · ${c.tipRunning}` : ''}`;
         bars.push(`<span class="bar ${cls}${item.open ? ' open' : ''}" style="left:${pct(item.start)};width:${item.point ? '2px' : width(item.start, to)}" title="${esc(tip)}"></span>`);
       }
     }
     const mark = node.state === 'running' ? `<span class="pill s-running bare">${ICON.running}</span>` : node.state === 'needs-you' ? `<span class="pill s-needs-you bare">${ICON['needs-you']}</span>` : '';
-    return `<div class="trow k-${tok(node.kind)}${state.selected === node.id ? ' selected' : ''}" role="button" tabindex="0" data-id="${esc(node.id)}" title="${esc(node.name)}">
-      <span class="t-name"><span class="indent" style="--d:${num(node.depth)}"></span>${glyph(node)}<span class="label">${esc(node.name)}</span>${mark}</span>
+    return `<div class="trow k-${tok(node.kind)}${state.selected === node.id ? ' selected' : ''}" role="button" tabindex="0" data-id="${esc(node.id)}" title="${esc(c.nodeName(node.name))}">
+      <span class="t-name"><span class="indent" style="--d:${num(node.depth)}"></span>${glyph(node)}<span class="label">${esc(c.nodeName(node.name))}</span>${mark}</span>
       <span class="lane" style="--tick-w:${(step / span) * 100}%">${bars.join('')}${nowLine}</span>
       <span class="t-dur">${durationHtml(node)}</span>
     </div>`;
   });
-  const dropped = snapshot.spansDropped ? `<span>${num(snapshot.spansDropped)} older calls are not drawn.</span>` : '';
+  const dropped = snapshot.spansDropped ? `<span>${esc(c.droppedCalls(num(snapshot.spansDropped)))}</span>` : '';
   return `<div class="trace" style="--zoom:${state.zoom}">
-    <div class="thead"><span class="h-name">Agent · call</span><span class="axis">${ticks.join('')}</span><span class="h-dur"></span></div>
+    <div class="thead"><span class="h-name">${esc(c.traceHead)}</span><span class="axis">${ticks.join('')}</span><span class="h-dur"></span></div>
     ${rows.join('')}
-    <div class="legend"><span><i style="background:color-mix(in srgb, var(--llm) 62%, transparent)"></i>Model</span><span><i style="background:var(--tool)"></i>Tool call</span><span><i style="background:var(--failed)"></i>Failed call</span><span><i style="background:var(--attention);height:5px"></i>Needs you</span><span><i style="background:color-mix(in srgb, var(--muted-fg) 40%, transparent);height:5px"></i>Waiting</span><span><i style="background:color-mix(in srgb, var(--running) 45%, transparent)"></i>Working (events only)</span>${dropped}</div>
+    <div class="legend"><span><i style="background:color-mix(in srgb, var(--llm) 62%, transparent)"></i>${esc(c.legendModel)}</span><span><i style="background:var(--tool)"></i>${esc(c.legendTool)}</span><span><i style="background:var(--failed)"></i>${esc(c.legendFailed)}</span><span><i style="background:var(--attention);height:5px"></i>${esc(c.legendNeedsYou)}</span><span><i style="background:color-mix(in srgb, var(--muted-fg) 40%, transparent);height:5px"></i>${esc(c.legendWaiting)}</span><span><i style="background:color-mix(in srgb, var(--running) 45%, transparent)"></i>${esc(c.legendWorking)}</span>${dropped}</div>
   </div>`;
 }
 
@@ -481,7 +501,7 @@ async function loadStats() {
     const answer = await api.plugin.request('trace.stats', { project }, { timeoutMs: 30000 });
     state.stats = { ...answer, project };
   } catch (error) {
-    state.stats = { stats: null, notice: `Could not load delivery statistics (${error?.code ?? 'error'}: ${error?.message ?? error}).`, project };
+    state.stats = { stats: null, notice: copy().statsError(`${error?.code ?? 'error'}: ${error?.message ?? error}`), project };
   } finally {
     state.statsFor = project;
     state.statsLoading = false;
@@ -491,110 +511,180 @@ async function loadStats() {
 
 const pctText = (value) => (value === null || value === undefined ? '—' : `${Math.round(value * 100)}%`);
 const durText = (ms) => (ms === null || ms === undefined ? '—' : fmtDuration(ms));
-const rateText = (perDay) => (perDay >= 1 ? `${perDay.toFixed(perDay >= 10 ? 0 : 1)}/day` : perDay > 0 ? `${(perDay * 7).toFixed(1)}/week` : '0');
+const rateText = (perDay) => {
+  const c = copy();
+  return perDay >= 1 ? c.ratePerDay(perDay.toFixed(perDay >= 10 ? 0 : 1)) : perDay > 0 ? c.ratePerWeek((perDay * 7).toFixed(1)) : '0';
+};
 
 // DORA performance bands (State of DevOps): elite, high, medium, low.
 function band(metric, value) {
   if (value === null || value === undefined) return '';
+  const c = copy();
   const levels = {
     deploys: value >= 1 ? 'elite' : value >= 1 / 7 ? 'high' : value >= 1 / 30 ? 'medium' : 'low',
     lead: value <= 86_400_000 ? 'elite' : value <= 7 * 86_400_000 ? 'high' : value <= 30 * 86_400_000 ? 'medium' : 'low',
     cfr: value <= 0.05 ? 'elite' : value <= 0.1 ? 'high' : value <= 0.15 ? 'medium' : 'low',
     restore: value <= 3_600_000 ? 'elite' : value <= 86_400_000 ? 'high' : value <= 7 * 86_400_000 ? 'medium' : 'low',
   };
-  return `<span class="band b-${levels[metric]}">${levels[metric]}</span>`;
+  const label = { elite: c.bandElite, high: c.bandHigh, medium: c.bandMedium, low: c.bandLow }[levels[metric]] ?? levels[metric];
+  return `<span class="band b-${levels[metric]}">${esc(label)}</span>`;
 }
 
 function doraTiles(dora) {
-  const tile = (label, value, extra, tip) => `<div class="tile" title="${esc(tip)}"><div class="t-label">${label}</div><div class="t-value">${value}</div><div class="t-extra">${extra}</div></div>`;
+  const c = copy();
+  const tile = (label, value, extra, tip) => `<div class="tile" title="${esc(tip)}"><div class="t-label">${esc(label)}</div><div class="t-value">${value}</div><div class="t-extra">${extra}</div></div>`;
   return `<div class="tiles">
-    ${tile('Deployment frequency', rateText(dora.deploysPerDay), `${num(dora.deploys)} deploys ${band('deploys', dora.deploysPerDay)}`, 'Successful runs of the deploy workflow on the production branch')}
-    ${tile('Lead time for changes', durText(dora.leadTimeMs), band('lead', dora.leadTimeMs), 'Median time from pull request opened to merged, for PRs merged in the window')}
-    ${tile('Change failure rate', pctText(dora.changeFailureRate), `${num(dora.failedDeploys)} failed ${band('cfr', dora.changeFailureRate)}`, 'Failed deploy runs / finished deploy runs')}
-    ${tile('Time to restore', durText(dora.timeToRestoreMs), `${dora.unrestored ? `${num(dora.unrestored)} not restored ` : ''}${band('restore', dora.timeToRestoreMs)}`, 'Median time from a failed deploy run to the next successful one')}
+    ${tile(c.doraDeployFreq, rateText(dora.deploysPerDay), `${esc(c.doraDeploys(num(dora.deploys)))} ${band('deploys', dora.deploysPerDay)}`, c.doraDeployFreqTip)}
+    ${tile(c.doraLead, durText(dora.leadTimeMs), band('lead', dora.leadTimeMs), c.doraLeadTip)}
+    ${tile(c.doraCfr, pctText(dora.changeFailureRate), `${esc(c.doraFailed(num(dora.failedDeploys)))} ${band('cfr', dora.changeFailureRate)}`, c.doraCfrTip)}
+    ${tile(c.doraRestore, durText(dora.timeToRestoreMs), `${dora.unrestored ? esc(c.doraNotRestored(num(dora.unrestored))) : ''}${band('restore', dora.timeToRestoreMs)}`, c.doraRestoreTip)}
   </div>`;
 }
 
 function deliveryHtml() {
+  const c = copy();
   const answer = state.stats;
-  if (!answer || state.statsFor !== state.project) return '<div class="empty">Loading delivery statistics…</div>';
-  if (!answer.stats) return `<div class="empty">${esc(answer.notice ?? 'No delivery statistics.')}</div>`;
+  if (!answer || state.statsFor !== state.project) return `<div class="empty">${esc(c.loadingDelivery)}</div>`;
+  if (!answer.stats) return `<div class="empty">${esc(answer.notice ? c.noticeText(answer.notice) : c.noDelivery)}</div>`;
   const stats = answer.stats;
   const day = stats.total['24h'];
   const week = stats.total['7d'];
-  const prRow = (label, key) => `<tr><td class="left">${label}</td><td>${num(day.prs[key])}</td><td>${num(week.prs[key])}</td></tr>`;
+  const prRow = (label, key) => `<tr><td class="left">${esc(label)}</td><td>${num(day.prs[key])}</td><td>${num(week.prs[key])}</td></tr>`;
   const authors = (day.authors.length ? day.authors : week.authors).slice(0, 12);
   const authorRows = authors.map((row) => {
     const weekRow = week.authors.find((item) => item.login === row.login) ?? row;
     const dayRow = day.authors.find((item) => item.login === row.login) ?? { opened: 0, merged: 0 };
-    return `<tr><td class="left">${esc(row.login)}${row.bot ? ' <span class="dim-text">bot</span>' : ''}</td><td>${num(dayRow.opened)} / ${num(dayRow.merged)}</td><td>${num(weekRow.opened)} / ${num(weekRow.merged)}</td><td><span class="add">+${num(weekRow.additions)}</span> <span class="del">−${num(weekRow.deletions)}</span></td></tr>`;
+    return `<tr><td class="left">${esc(row.login)}${row.bot ? ` <span class="dim-text">${esc(c.bot)}</span>` : ''}</td><td>${num(dayRow.opened)} / ${num(dayRow.merged)}</td><td>${num(weekRow.opened)} / ${num(weekRow.merged)}</td><td><span class="add">+${num(weekRow.additions)}</span> <span class="del">−${num(weekRow.deletions)}</span></td></tr>`;
   }).join('');
-  const projects = stats.projects.length > 1 ? `<table class="stats"><thead><tr><th class="left">Project</th><th>PRs merged 24 h</th><th>PRs merged 7 d</th><th>Deploys 7 d</th><th>Lead time 7 d</th><th>CFR 7 d</th></tr></thead><tbody>${stats.projects.map((row) => {
+  const projects = stats.projects.length > 1 ? `<table class="stats"><thead><tr><th class="left">${esc(c.tableProject)}</th><th>${esc(c.thPrMerged24)}</th><th>${esc(c.thPrMerged7)}</th><th>${esc(c.thDeploys7)}</th><th>${esc(c.thLead7)}</th><th>${esc(c.thCfr7)}</th></tr></thead><tbody>${stats.projects.map((row) => {
     const w = row.windows['7d'];
-    return `<tr><td class="left" title="${esc(row.repo)}${row.deploySource ? ` · deploys: ${esc(row.deploySource)}` : ''}">${esc(row.project)}</td><td>${num(row.windows['24h'].prs.merged)}</td><td>${num(w.prs.merged)}</td><td>${num(w.dora.deploys)}</td><td>${durText(w.dora.leadTimeMs)}</td><td>${pctText(w.dora.changeFailureRate)}</td></tr>`;
+    return `<tr><td class="left" title="${esc(row.repo)}${row.deploySource ? esc(c.deploySourceTooltip(row.deploySource)) : ''}">${esc(row.project)}</td><td>${num(row.windows['24h'].prs.merged)}</td><td>${num(w.prs.merged)}</td><td>${num(w.dora.deploys)}</td><td>${durText(w.dora.leadTimeMs)}</td><td>${pctText(w.dora.changeFailureRate)}</td></tr>`;
   }).join('')}</tbody></table>` : '';
   const errors = Object.entries(stats.errors ?? {}).map(([name, message]) => `<div class="notice">${esc(name)}: ${esc(message)}</div>`).join('');
-  const sources = stats.projects.map((row) => `${esc(row.project)}: ${row.deploySource ? esc(row.deploySource) : 'no deploy workflow found'}`).join(' · ');
+  const sources = stats.projects.map((row) => `${esc(row.project)}: ${row.deploySource ? esc(row.deploySource) : esc(c.noDeployWorkflow)}`).join(' · ');
   return `<div class="delivery">
     ${errors}
-    <h3>Last 24 hours ${state.project ? `· ${esc(state.project)}` : '· all projects'}</h3>
+    <h3>${esc(c.last24h)} ${state.project ? `· ${esc(c.projectName(state.project))}` : esc(c.allProjectsLabel)}</h3>
     ${doraTiles(day.dora)}
-    <h3>Last 7 days</h3>
+    <h3>${esc(c.last7d)}</h3>
     ${doraTiles(week.dora)}
     <div class="stats-grid">
-      <table class="stats"><thead><tr><th class="left">Pull requests</th><th>24 h</th><th>7 d</th></tr></thead><tbody>
-        ${prRow('Opened', 'opened')}${prRow('Merged', 'merged')}${prRow('Closed without merge', 'closed')}
-        <tr><td class="left">Open now</td><td colspan="2">${num(day.prs.open)}</td></tr>
-        <tr><td class="left">Lines merged</td><td><span class="add">+${num(day.prs.additions)}</span> <span class="del">−${num(day.prs.deletions)}</span></td><td><span class="add">+${num(week.prs.additions)}</span> <span class="del">−${num(week.prs.deletions)}</span></td></tr>
+      <table class="stats"><thead><tr><th class="left">${esc(c.thPullRequests)}</th><th>${esc(c.th24h)}</th><th>${esc(c.th7d)}</th></tr></thead><tbody>
+        ${prRow(c.prOpened, 'opened')}${prRow(c.prMerged, 'merged')}${prRow(c.prClosed, 'closed')}
+        <tr><td class="left">${esc(c.prOpenNow)}</td><td colspan="2">${num(day.prs.open)}</td></tr>
+        <tr><td class="left">${esc(c.prLines)}</td><td><span class="add">+${num(day.prs.additions)}</span> <span class="del">−${num(day.prs.deletions)}</span></td><td><span class="add">+${num(week.prs.additions)}</span> <span class="del">−${num(week.prs.deletions)}</span></td></tr>
       </tbody></table>
-      <table class="stats"><thead><tr><th class="left">Contributor</th><th>24 h opened / merged</th><th>7 d opened / merged</th><th>7 d lines</th></tr></thead><tbody>${authorRows || '<tr><td class="left dim-text" colspan="4">No pull requests in the window.</td></tr>'}</tbody></table>
+      <table class="stats"><thead><tr><th class="left">${esc(c.thContributor)}</th><th>${esc(c.th24OpenedMerged)}</th><th>${esc(c.th7OpenedMerged)}</th><th>${esc(c.th7Lines)}</th></tr></thead><tbody>${authorRows || `<tr><td class="left dim-text" colspan="4">${esc(c.noPrInWindow)}</td></tr>`}</tbody></table>
     </div>
     ${projects}
-    <div class="legend">From GitHub through the ${esc(answer.hub ?? 'hub')} hub's <code>gh</code> sign-in, refreshed every 5 minutes (fetched ${fmtClock(stats.fetchedAt)}). DORA metrics are proxies: lead time is PR opened → merged; deploys are ${sources}. Bands follow the DORA report (elite/high/medium/low).</div>
+    <div class="legend">${c.deliveryLegend(esc(answer.hub ?? 'hub'), fmtClock(stats.fetchedAt), sources)}</div>
   </div>`;
 }
 
 // ---- Tokens & cost -----------------------------------------------------------------------
 
 function tokensHtml(snapshot) {
+  const c = copy();
   const cell = (value) => (value ? fmtTokens(value) : '<span class="dim-text">0</span>');
   const fleet = snapshot.scope === 'fleet';
   const base = fleet ? 2 : 1;
   const rows = snapshot.nodes.filter((node) => node.id !== 'root').map((node) => {
-    const name = `<div class="cell"><span style="flex:0 0 ${Math.max(0, num(node.depth) - base) * 14}px"></span>${glyph(node)}<span class="label" style="overflow:hidden;text-overflow:ellipsis">${esc(node.name)}</span></div>`;
+    const name = `<div class="cell"><span style="flex:0 0 ${Math.max(0, num(node.depth) - base) * 14}px"></span>${glyph(node)}<span class="label" style="overflow:hidden;text-overflow:ellipsis">${esc(c.nodeName(node.name))}</span></div>`;
     if (node.kind === 'workspace') {
       const total = node.total.cost === null ? '' : `${fmtCost(node.total.cost)}${node.total.costPartial ? '+' : ''}`;
-      return `<tr class="group"><td>${name}</td><td class="left dim-text" colspan="5">${esc(node.task)}</td><td>${cell(node.total.tokens)}</td><td>${total}</td></tr>`;
+      return `<tr class="group"><td>${name}</td><td class="left dim-text" colspan="5">${esc(c.nodeTask(node.task))}</td><td>${cell(node.total.tokens)}</td><td>${total}</td></tr>`;
     }
     const tokens = node.tokens;
-    if (!tokens) return `<tr><td>${name}</td><td class="left dim-text" colspan="7">Events only: Orca reports this agent's status and tool calls, not its tokens.</td></tr>`;
-    const cost = node.cost === null ? '<span class="dim-text" title="No price for this model in the local table">no price</span>' : `${fmtCost(node.cost)}${node.costPartial ? '+' : ''}`;
-    const reported = typeof node.reportedCost === 'number' ? `<div class="dim-text" title="Reported by the agent over OpenTelemetry, for the whole session including subagents">${fmtCost(node.reportedCost)} reported</div>` : '';
+    if (!tokens) return `<tr><td>${name}</td><td class="left dim-text" colspan="7">${esc(c.eventsOnlyTokens)}</td></tr>`;
+    const cost = node.cost === null ? `<span class="dim-text" title="${esc(c.noPriceTitle)}">${esc(c.noPrice)}</span>` : `${fmtCost(node.cost)}${node.costPartial ? '+' : ''}`;
+    const reported = typeof node.reportedCost === 'number' ? `<div class="dim-text" title="${esc(c.reportedTitle)}">${esc(c.reported(fmtCost(node.reportedCost)))}</div>` : '';
     return `<tr><td>${name}</td><td class="left">${esc(prettyModel(node.model) || '—')}</td><td>${cell(tokens.input)}</td><td>${cell(tokens.output)}</td><td>${cell(tokens.cacheRead)}</td><td>${cell(tokens.cacheWrite)}</td><td>${cell(tokens.total)}</td><td>${cost}${reported}</td></tr>`;
   });
-  if (!rows.length) return '<div class="empty">No agents in range.</div>';
+  if (!rows.length) return `<div class="empty">${esc(c.noAgents)}</div>`;
   const totals = snapshot.totals;
   const sum = (field) => snapshot.nodes.reduce((total, node) => total + (node.tokens?.[field] ?? 0), 0);
   return `<table>
-    <thead><tr><th>Agent</th><th class="left">Model</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Total</th><th>Est. cost</th></tr></thead>
+    <thead><tr><th>${esc(c.thAgent)}</th><th class="left">${esc(c.thModel)}</th><th>${esc(c.thInput)}</th><th>${esc(c.thOutput)}</th><th>${esc(c.thCacheRead)}</th><th>${esc(c.thCacheWrite)}</th><th>${esc(c.thTotal)}</th><th>${esc(c.thEstCost)}</th></tr></thead>
     <tbody>${rows.join('')}</tbody>
-    <tfoot><tr><td>Total</td><td></td><td>${fmtTokens(sum('input'))}</td><td>${fmtTokens(sum('output'))}</td><td>${fmtTokens(sum('cacheRead'))}</td><td>${fmtTokens(sum('cacheWrite'))}</td><td>${fmtTokens(totals.tokens)}</td><td>${totals.cost === null ? '—' : `${fmtCost(totals.cost)}${totals.costPartial ? '+' : ''}`}</td></tr></tfoot>
+    <tfoot><tr><td>${esc(c.totalRow)}</td><td></td><td>${fmtTokens(sum('input'))}</td><td>${fmtTokens(sum('output'))}</td><td>${fmtTokens(sum('cacheRead'))}</td><td>${fmtTokens(sum('cacheWrite'))}</td><td>${fmtTokens(totals.tokens)}</td><td>${totals.cost === null ? '—' : `${fmtCost(totals.cost)}${totals.costPartial ? '+' : ''}`}</td></tr></tfoot>
   </table>
-  <div class="foot">Each agent row is that agent's own usage${fleet ? '; a workspace row is the sum of its agents' : ''}. Cost is an estimate from a local price table${snapshot.pricesAsOf ? ` (prices as of ${esc(snapshot.pricesAsOf)})` : ''}, not a bill; a “+” means some usage had no price. “Reported” is the cost the agent itself sent over OpenTelemetry to an Agent Trace hub (remote hosts).</div>`;
+  <div class="foot">${esc(c.tokensFoot(fleet, snapshot.pricesAsOf ? fmtDate(snapshot.pricesAsOf) : ''))}</div>`;
 }
 
 // ---- Events ------------------------------------------------------------------------------
 
 function eventsHtml(snapshot) {
-  if (!snapshot.events.length) return '<div class="empty">No events in range.</div>';
-  const names = new Map(snapshot.nodes.map((node) => [node.id, node.name]));
-  return snapshot.events.map((event) => `<div class="event">
-    <span class="when">${fmtClock(event.ts)}</span><span class="dot ${tok(event.level)}" title="${esc(event.level)}"></span>
-    <span class="who">${esc(names.get(event.nodeId) ?? '')}</span><span class="what" title="${esc(event.text)}">${esc(event.text)}</span>
-  </div>`).join('');
+  const c = copy();
+  if (!snapshot.events.length) return `<div class="empty">${esc(c.noEvents)}</div>`;
+  const names = new Map(snapshot.nodes.map((node) => [node.id, c.nodeName(node.name)]));
+  return snapshot.events.map((event) => {
+    const text = c.eventText(event.text);
+    const level = event.level === 'error' ? c.levelError : event.level === 'warn' ? c.levelWarn : event.level === 'info' ? c.levelInfo : event.level;
+    return `<div class="event">
+    <span class="when">${fmtClock(event.ts)}</span><span class="dot ${tok(event.level)}" title="${esc(level)}"></span>
+    <span class="who">${esc(names.get(event.nodeId) ?? '')}</span><span class="what" title="${esc(text)}">${esc(text)}</span>
+  </div>`;
+  }).join('');
 }
 
 // ---- Wiring ------------------------------------------------------------------------------
+
+function setAttr(id, name, value) {
+  const element = $(id);
+  if (element) element.setAttribute(name, value);
+}
+
+function setTextNode(element, text) {
+  if (!element) return;
+  for (const node of element.childNodes) {
+    if (node.nodeType === 3 && node.textContent.trim()) node.textContent = text;
+  }
+}
+
+// The HTML files keep the English copy as a fallback; this replaces it with the active language.
+function applyStaticText() {
+  const c = copy();
+  document.documentElement.lang = locale() === 'zh' ? 'zh-CN' : 'en';
+  setAttr('project', 'aria-label', c.projectSelect);
+  setAttr('ws', 'aria-label', c.workspaceSelect);
+  const live = $('live');
+  if (live) live.textContent = c.live;
+  const seg = document.querySelector('.seg');
+  if (seg) seg.setAttribute('aria-label', c.viewGroup);
+  const tree = $('view-tree');
+  if (tree) {
+    tree.textContent = c.tree;
+    tree.title = c.treeTitle;
+  }
+  const seq = $('view-seq');
+  if (seq) {
+    seq.textContent = c.sequence;
+    seq.title = c.seqTitle;
+  }
+  setAttr('seq-ws', 'aria-label', c.seqWsLabel);
+  setTextNode($('seq-tools-wrap'), ` ${c.toolCalls}`);
+  const focus = $('seq-focus');
+  if (focus) focus.title = c.showAllAgents;
+  setAttr('range', 'aria-label', c.timeRange);
+  setAttr('graph', 'aria-label', c.agentsSection);
+  const traceTab = $('tab-trace');
+  if (traceTab) traceTab.textContent = c.tabTrace;
+  const tokensTab = $('tab-tokens');
+  if (tokensTab) tokensTab.textContent = c.tabTokens;
+  setTextNode($('tab-events'), c.tabEvents);
+  setAttr('attn', 'title', c.attnTitle);
+  const delivery = $('tab-delivery');
+  if (delivery) {
+    delivery.textContent = c.tabDelivery;
+    delivery.title = c.deliveryTitle;
+  }
+  for (const [id, label] of [['zoom-out', c.zoomOut], ['zoom-in', c.zoomIn]]) {
+    const element = $(id);
+    if (!element) continue;
+    element.title = label;
+    element.setAttribute('aria-label', label);
+  }
+}
 
 function select(id) {
   state.selected = state.selected === id ? null : id;
@@ -701,6 +791,7 @@ async function boot() {
       // an empty or hand-edited file: use the defaults
     }
   }
+  applyStaticText();
   wire();
   await load();
 }
