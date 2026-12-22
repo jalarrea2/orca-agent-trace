@@ -8,6 +8,7 @@
 //   - events: turns that finished, failed or were stopped
 // Pure: it returns data and HTML strings and touches no DOM.
 import { fmtDuration, prettyModel } from './format.js';
+import { copy } from './i18n.js';
 
 export const LANE_W = 156;
 export const GUTTER_W = 58;
@@ -21,13 +22,14 @@ const WEB = new Set(['webfetch', 'websearch', 'web_search', 'web_fetch', 'fetch'
 
 // The lane a tool call goes to: [lane id, lane label].
 export function toolLane(name) {
+  const c = copy();
   const mcp = /^mcp__(.+?)__/.exec(name);
   if (mcp) return [`tool:mcp:${mcp[1]}`, mcp[1].replace(/[_-]+/g, ' ')];
   const key = String(name).toLowerCase();
-  if (SHELL.has(key)) return ['tool:shell', 'Shell'];
-  if (FILES.has(key)) return ['tool:files', 'Files'];
-  if (WEB.has(key)) return ['tool:web', 'Web'];
-  return ['tool:other', 'Other tools'];
+  if (SHELL.has(key)) return ['tool:shell', c.laneShell];
+  if (FILES.has(key)) return ['tool:files', c.laneFiles];
+  if (WEB.has(key)) return ['tool:web', c.laneWeb];
+  return ['tool:other', c.laneOtherTools];
 }
 
 // { lanes, rows, frames, activations, dropped, start } for the part of the snapshot in view.
@@ -35,6 +37,7 @@ export function toolLane(name) {
 //   workspaceId: a workspace node id, or 'all'
 //   tools:       whether tool calls get rows
 export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'all', tools = true } = {}) {
+  const c = copy();
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
   const isAgent = (node) => node && (node.kind === 'agent' || node.kind === 'subagent');
   const sessionOf = (node) => {
@@ -58,25 +61,29 @@ export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'al
   const items = [];
   for (const message of snapshot.messages ?? []) {
     if (!scope.has(message.from) && !scope.has(message.to)) continue;
-    items.push({ ts: message.ts, from: message.from, to: message.to, kind: message.error ? 'failed' : message.kind, label: message.label || (message.kind === 'prompt' ? 'Prompt' : message.verb), tip: message.label });
+    items.push({ ts: message.ts, from: message.from, to: message.to, kind: message.error ? 'failed' : message.kind, label: message.label || (message.kind === 'prompt' ? c.sessionPrompt : message.verb), tip: message.label });
   }
   for (const node of snapshot.nodes) {
     if (node.kind !== 'subagent' || !scope.has(node.id) || node.startedAt === null) continue;
     items.push({ ts: node.startedAt, from: node.parentId, to: node.id, kind: 'call', label: node.name, tip: node.name });
-    if (node.endedAt !== null) items.push({ ts: node.endedAt, from: node.id, to: node.parentId, kind: 'return', label: `done · ${fmtDuration(node.endedAt - node.startedAt)}`, tip: node.name });
+    if (node.endedAt !== null) items.push({ ts: node.endedAt, from: node.id, to: node.parentId, kind: 'return', label: c.subagentReturn(fmtDuration(node.endedAt - node.startedAt)), tip: node.name });
   }
   for (const span of snapshot.spans) {
     if (!scope.has(span.nodeId)) continue;
     if (span.kind === 'state' && span.name === 'blocked') {
-      items.push({ ts: span.start, from: span.nodeId, to: 'you', kind: 'needs-you', label: 'Needs you', tip: `Waited ${fmtDuration(span.end - span.start)}` });
+      items.push({ ts: span.start, from: span.nodeId, to: 'you', kind: 'needs-you', label: c.needsYouLabel, tip: c.waited(fmtDuration(span.end - span.start)) });
     } else if (tools && span.kind === 'tool' && !span.orch && !SUBAGENT_TOOLS.has(span.name)) {
       const [lane, laneLabel] = toolLane(span.name);
       items.push({ ts: span.start, from: span.nodeId, to: lane, laneLabel, kind: span.error ? 'failed' : 'tool', tool: span.name, detail: span.label, open: span.open === true, count: 1 });
     }
   }
+  // Keys are the core's English event texts (logic); the label and tooltip are display copy.
   const TURN = { 'Turn finished': 'done', 'Turn failed': 'failed', 'Turn stopped': 'stopped' };
   for (const event of snapshot.events) {
-    if (TURN[event.text] && scope.has(event.nodeId)) items.push({ ts: event.ts, from: event.nodeId, to: 'you', kind: TURN[event.text], label: event.text, tip: event.text });
+    if (TURN[event.text] && scope.has(event.nodeId)) {
+      const label = c.turnLabel(event.text);
+      items.push({ ts: event.ts, from: event.nodeId, to: 'you', kind: TURN[event.text], label, tip: label });
+    }
   }
   items.sort((a, b) => a.ts - b.ts);
 
@@ -97,10 +104,10 @@ export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'al
     if (!row.tool) continue;
     const short = shortTool(row.tool);
     if (row.count === 1) {
-      row.label = `${short}${row.detail ? ` ${row.detail}` : ''}${row.kind === 'failed' ? ' failed' : ''}`;
+      row.label = `${short}${row.detail ? ` ${row.detail}` : ''}${row.kind === 'failed' ? c.toolFailedSuffix : ''}`;
     } else {
       const names = [...row.names].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => shortTool(name));
-      row.label = `${row.count} calls · ${names.join(', ')}${row.names.size > 3 ? '…' : ''}`;
+      row.label = `${c.callsGrouped(row.count, names.join(', '))}${row.names.size > 3 ? '…' : ''}`;
     }
     row.tip = row.label;
   }
@@ -114,7 +121,7 @@ export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'al
     used.add(row.to);
   }
   const lanes = [];
-  if (used.has('you')) lanes.push({ id: 'you', label: 'You', sub: '', kind: 'you' });
+  if (used.has('you')) lanes.push({ id: 'you', label: c.laneYou, sub: '', kind: 'you' });
   for (const node of snapshot.nodes) {
     if (!isAgent(node) || !(used.has(node.id) || (scope.has(node.id) && node.kind === 'agent'))) continue;
     const workspace = workspaceOf(node);
@@ -124,12 +131,12 @@ export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'al
       outside: !scope.has(node.id), model: prettyModel(node.model),
     });
   }
-  if (used.has('orca')) lanes.push({ id: 'orca', label: 'Orca', sub: 'orchestration', kind: 'orca' });
+  if (used.has('orca')) lanes.push({ id: 'orca', label: 'Orca', sub: c.laneOrcaSub, kind: 'orca' });
   const toolLanes = new Map();
   for (const row of shown) if (row.laneLabel && !toolLanes.has(row.to)) toolLanes.set(row.to, row.laneLabel);
-  for (const id of ['tool:shell', 'tool:files', 'tool:web']) if (toolLanes.has(id)) lanes.push({ id, label: toolLanes.get(id), sub: 'tools', kind: 'tool' });
+  for (const id of ['tool:shell', 'tool:files', 'tool:web']) if (toolLanes.has(id)) lanes.push({ id, label: toolLanes.get(id), sub: c.laneToolsSub, kind: 'tool' });
   for (const [id, label] of toolLanes) if (id.startsWith('tool:mcp:')) lanes.push({ id, label, sub: 'MCP', kind: 'tool' });
-  if (toolLanes.has('tool:other')) lanes.push({ id: 'tool:other', label: toolLanes.get('tool:other'), sub: 'tools', kind: 'tool' });
+  if (toolLanes.has('tool:other')) lanes.push({ id: 'tool:other', label: toolLanes.get('tool:other'), sub: c.laneToolsSub, kind: 'tool' });
   const laneAt = new Map(lanes.map((lane, index) => [lane.id, index]));
   const placed = shown.filter((row) => laneAt.has(row.from) && laneAt.has(row.to) && row.from !== row.to);
   placed.forEach((row, index) => {
@@ -191,6 +198,12 @@ export function buildSequence(snapshot, { now, focusId = null, workspaceId = 'al
   return { lanes, rows: placed, frames, activations, dropped, start: placed.length ? placed[0].ts : null };
 }
 
+function frameLabel(tag, c) {
+  if (tag === 'PAR') return c.framePar;
+  if (tag === 'RETRY') return c.frameRetry;
+  return tag;
+}
+
 // A state, kind or tag picks a CSS class: only letters, digits and '-' get through.
 function tok(value) {
   return String(value ?? '').replace(/[^A-Za-z0-9-]/g, '');
@@ -212,8 +225,9 @@ function clock(ms) {
 // The diagram as HTML. `esc` escapes text, `glyph(lane)` draws a lane's badge, `newerThan` marks
 // rows that arrived after that time so they animate in, `selected` is the focused node id.
 export function sequenceHtml(sequence, { esc, glyph, newerThan = null, selected = null, laneWidth = LANE_W }) {
+  const c = copy();
   const { lanes, rows, frames, activations, dropped, start } = sequence;
-  if (!rows.length) return '<div class="empty">No messages between agents in this range yet.</div>';
+  if (!rows.length) return `<div class="empty">${esc(c.seqEmpty)}</div>`;
   const x = (lane) => GUTTER_W + lane * laneWidth + laneWidth / 2;
   const width = GUTTER_W + lanes.length * laneWidth;
   const height = rows.length * ROW_H;
@@ -227,7 +241,7 @@ export function sequenceHtml(sequence, { esc, glyph, newerThan = null, selected 
   }).join('');
   const lines = lanes.map((lane, index) => `<i class="life" style="left:${x(index)}px"></i>`).join('');
   const acts = activations.map((act) => `<i class="act${act.live ? ' live' : ''}${act.wait ? ' wait' : ''}" style="left:${x(act.lane) - 4}px;top:${act.from * ROW_H + ROW_H - 9}px;height:${Math.max(10, (act.to - act.from) * ROW_H + (act.live ? 12 : 0))}px"></i>`).join('');
-  const boxes = frames.map((frame) => `<div class="frame f-${tok(frame.tag).toLowerCase()}" style="left:${x(frame.left) - 46}px;top:${frame.top * ROW_H + 1}px;width:${x(frame.right) - x(frame.left) + 92}px;height:${(frame.bottom - frame.top + 1) * ROW_H - 2}px"><b>${esc(frame.tag)}</b></div>`).join('');
+  const boxes = frames.map((frame) => `<div class="frame f-${tok(frame.tag).toLowerCase()}" style="left:${x(frame.left) - 46}px;top:${frame.top * ROW_H + 1}px;width:${x(frame.right) - x(frame.left) + 92}px;height:${(frame.bottom - frame.top + 1) * ROW_H - 2}px"><b>${esc(frameLabel(frame.tag, c))}</b></div>`).join('');
   const body = rows.map((row) => {
     const right = row.b > row.a;
     const left = x(Math.min(row.a, row.b));
@@ -236,7 +250,7 @@ export function sequenceHtml(sequence, { esc, glyph, newerThan = null, selected 
     const fresh = newerThan !== null && row.ts > newerThan ? ' enter' : '';
     return `<div class="srow${fresh}"><span class="stime">${clock(row.ts - start)}</span><div class="${cls}" style="left:${left + 5}px;width:${span - 10}px" title="${esc(row.tip || row.label)}"><span class="alabel">${esc(row.label)}</span></div></div>`;
   }).join('');
-  const note = dropped ? `<div class="seq-note">${Number(dropped) || 0} earlier messages are not shown.</div>` : '';
+  const note = dropped ? `<div class="seq-note">${esc(c.seqDropped(Number(dropped) || 0))}</div>` : '';
   return `<div class="seq" style="width:${width}px">
     <div class="seq-head" style="width:${width}px"><span class="seq-corner"></span>${head}</div>
     ${note}
